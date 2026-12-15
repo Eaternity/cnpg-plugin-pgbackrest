@@ -91,6 +91,21 @@ spec:
                         items:
                           type: string
                         type: array
+                      archiveCheck:
+                        description: |-
+                          ArchiveCheck makes the plugin wait, after "pgbackrest backup" returned,
+                          until every WAL segment between the start and the stop of the backup is
+                          in the repository that received the backup, and fail the backup
+                          otherwise. pgBackRest's own --archive-check cannot be used, because it
+                          requires archive_command to contain "pgbackrest". Defaults to true.
+                        type: boolean
+                      archiveCheckTimeoutSeconds:
+                        description: |-
+                          ArchiveCheckTimeoutSeconds is how long the archive check waits for the
+                          WAL segments of the backup to appear in the repository. Defaults to 600.
+                        format: int32
+                        minimum: 1
+                        type: integer
                       immediateCheckpoint:
                         description: |-
                           Control whether the I/O workload for the backup initial checkpoint will

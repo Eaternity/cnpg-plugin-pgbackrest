@@ -279,7 +279,7 @@ type PgbackrestBackupLSN struct {
 // PgbackrestBackupDatabase contains identifying metadata of the database in the stanza
 type PgbackrestBackupDatabase struct {
 	ID       int    `json:"id"`
-	RepoKey  int    `json:"repo_key"`
+	RepoKey  int    `json:"repo-key"`
 	SystemID int64  `json:"system-id,omitempty"`
 	Version  string `json:"version,omitempty"`
 }
@@ -326,6 +326,9 @@ type PgbackrestBackup struct {
 
 	// Backup type
 	Type string `json:"type"`
+
+	// The database (and repository) the backup belongs to
+	Database PgbackrestBackupDatabase `json:"database"`
 }
 
 // Catalog represents a catalog of archive and backup storages of a specific stanza
