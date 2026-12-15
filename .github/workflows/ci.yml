@@ -49,9 +49,11 @@ jobs:
         run: |
           task manifest
       - name: Publish images
+        # Docker Hub, with secrets that only the upstream repository has.
         if: |
+          github.repository_owner == 'operasoftware' && (
           github.event_name == 'workflow_dispatch' ||
-          github.event.pull_request.head.repo.full_name == github.repository
+          github.event.pull_request.head.repo.full_name == github.repository)
         env:
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
