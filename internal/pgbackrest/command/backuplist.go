@@ -142,6 +142,8 @@ func GetBackupByAnnotatedName(
 	}
 	backupID := fullCatalog.GetBackupIDFromAnnotatedName(backupName)
 	if backupID == "" {
+		err = fmt.Errorf("no backup with annotation %s=%s in stanza %s",
+			catalog.BackupNameAnnotation, backupName, stanza)
 		contextLogger.Error(err, "Can't find backup with name",
 			"name", backupName)
 		return nil, err
