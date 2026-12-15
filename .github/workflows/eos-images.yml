@@ -1,0 +1,96 @@
+# Builds the plugin and sidecar images of this fork into ghcr.io and renders the install manifest
+# with them. Runs on tags v*-eos.* (a GitHub release with the manifest is created) and by hand.
+name: EOS images
+
+on:
+  push:
+    tags:
+      - "v*-eos.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  KUSTOMIZE_VERSION: v5.8.3
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Image names are lower case, the owner of the repository need not be.
+      - name: Image names
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "PLUGIN_IMAGE=ghcr.io/${owner}/cnpg-plugin-pgbackrest" >> "$GITHUB_ENV"
+          echo "SIDECAR_IMAGE=ghcr.io/${owner}/cnpg-plugin-pgbackrest-sidecar" >> "$GITHUB_ENV"
+
+      - name: Image tag
+        id: tag
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Plugin image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: containers/Dockerfile.plugin
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.PLUGIN_IMAGE }}:${{ steps.tag.outputs.tag }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Sidecar image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: containers/Dockerfile.sidecar
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.SIDECAR_IMAGE }}:${{ steps.tag.outputs.tag }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Render manifest
+        run: |
+          curl -sSfL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kustomize
+          cd kubernetes
+          kustomize edit set image "plugin-pgbackrest=${PLUGIN_IMAGE}:${{ steps.tag.outputs.tag }}"
+          kustomize edit set secret plugin-pgbackrest --from-literal "SIDECAR_IMAGE=${SIDECAR_IMAGE}:${{ steps.tag.outputs.tag }}"
+          cd ..
+          kustomize build kubernetes > manifest.yaml
+          grep -n "image: \|SIDECAR_IMAGE" manifest.yaml
+
+      - name: Keep the manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: manifest.yaml
+
+      - name: Release with the manifest
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" manifest.yaml \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "Opera's plugin ${GITHUB_REF_NAME%%-eos.*} with the EOS patches (branch eos)." \
+            --prerelease
