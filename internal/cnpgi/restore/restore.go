@@ -339,6 +339,9 @@ func loadBackupObjectFromExternalCluster(
 	if err != nil {
 		return nil, nil, err
 	}
+	// A repository pgBackRest cannot read (wrong cipher key, no access) lists no backups;
+	// name that cause instead of reporting that no backup was found.
+	repositoryErr := backupCatalog.RepositoryError()
 
 	// We are now choosing the right backup to restore
 	var targetBackup *pgbackrestCatalog.PgbackrestBackup
@@ -348,12 +351,18 @@ func loadBackupObjectFromExternalCluster(
 			cluster.Spec.Bootstrap.Recovery.RecoveryTarget,
 		)
 		if err != nil {
+			if repositoryErr != nil {
+				return nil, nil, fmt.Errorf("%w (%w)", repositoryErr, err)
+			}
 			return nil, nil, err
 		}
 	} else {
 		targetBackup = backupCatalog.LatestBackupInfo()
 	}
 	if targetBackup == nil {
+		if repositoryErr != nil {
+			return nil, nil, fmt.Errorf("no target backup found: %w", repositoryErr)
+		}
 		return nil, nil, fmt.Errorf("no target backup found")
 	}
 

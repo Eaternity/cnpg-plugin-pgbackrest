@@ -250,6 +250,38 @@ var _ = Describe("pgbackrest info parsing", func() {
 		Expect(result.DescribesRepositories(2)).To(BeFalse())
 	})
 
+	It("parses an answer whose status message carries raw control characters", func() {
+		// what "pgbackrest info" prints for a repository read with the wrong cipher key
+		badKeyOutput := "[{\"archive\":[],\"backup\":[],\"cipher\":\"aes-256-cbc\",\"db\":[]," +
+			"\"name\":\"eos-pg\",\"repo\":[{\"cipher\":\"aes-256-cbc\",\"key\":1," +
+			"\"status\":{\"code\":99,\"message\":\"[FormatError] unable to load info file:\\n" +
+			"FormatError: key/value found outside of section at line 1: \x15\x06`b\x03o\"}}]," +
+			"\"status\":{\"code\":99,\"message\":\"other\"}}]"
+		result, err := NewCatalogFromPgbackrestInfo(badKeyOutput)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.Backups).To(BeEmpty())
+
+		repositoryErr := result.RepositoryError()
+		Expect(repositoryErr).To(HaveOccurred())
+		Expect(repositoryErr.Error()).To(ContainSubstring("repository 1 of stanza eos-pg (status 99)"))
+		Expect(repositoryErr.Error()).To(ContainSubstring("unable to load info file"))
+	})
+
+	It("reports no repository error for a readable, an empty and a missing stanza", func() {
+		for _, code := range []int{StanzaStatusCodeOk, StanzaStatusCodeMissing, StanzaStatusCodeNoBackup} {
+			c := Catalog{
+				Status: PgbackrestStanzaStatus{Code: code},
+				Repos:  []PgbackrestRepo{{Key: 1, Status: PgbackrestStanzaStatus{Code: code}}},
+			}
+			Expect(c.RepositoryError()).ToNot(HaveOccurred())
+		}
+	})
+
+	It("still rejects output that is not JSON at all", func() {
+		_, err := NewCatalogFromPgbackrestInfo("ERROR: [037]: something else")
+		Expect(err).To(HaveOccurred())
+	})
+
 	DescribeTable("weighs every criterion of a complete description on its own",
 		func(stanzaCode int, repoCodes []int, configured int, expected bool) {
 			c := &Catalog{Status: PgbackrestStanzaStatus{Code: stanzaCode}}

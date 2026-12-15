@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cloudnative-pg/machinery/pkg/types"
@@ -41,7 +42,13 @@ func NewCatalogFromPgbackrestInfo(rawJSON string) (*Catalog, error) {
 	var result []Catalog
 	err := json.Unmarshal([]byte(rawJSON), &result)
 	if err != nil {
-		return nil, err
+		// pgBackRest copies file content into status messages unescaped: a repository read
+		// with the wrong cipher key reports the garbage of its info file. Raw control
+		// characters are invalid JSON, so replace them and try once more, keeping the
+		// message that names the actual problem.
+		if retryErr := json.Unmarshal([]byte(withoutControlCharacters(rawJSON)), &result); retryErr != nil {
+			return nil, err
+		}
 	}
 	if len(result) != 1 {
 		return nil, fmt.Errorf("expected one catalog, got %d", len(result))
@@ -397,6 +404,38 @@ func (catalog *Catalog) DescribesRepositories(repositories int) bool {
 	}
 
 	return true
+}
+
+// RepositoryError describes the first repository, or failing that the stanza, whose content
+// pgBackRest could not read (e.g. wrong cipher key, no access), or returns nil. A stanza or
+// repository that is merely empty or not created yet is no error here.
+func (catalog *Catalog) RepositoryError() error {
+	for _, repo := range catalog.Repos {
+		if !readable(repo.Status.Code) {
+			return fmt.Errorf("pgbackrest cannot read repository %d of stanza %s (status %d): %s",
+				repo.Key, catalog.Stanza, repo.Status.Code, repo.Status.Message)
+		}
+	}
+	if catalog.Status.Code != StanzaStatusCodeMixed && !readable(catalog.Status.Code) {
+		return fmt.Errorf("pgbackrest cannot read stanza %s (status %d): %s",
+			catalog.Stanza, catalog.Status.Code, catalog.Status.Message)
+	}
+	return nil
+}
+
+func readable(statusCode int) bool {
+	return describesContent(statusCode) || statusCode == StanzaStatusCodeMissing
+}
+
+// withoutControlCharacters replaces the control characters JSON does not allow raw (all
+// below 0x20 except tab, newline and carriage return, which may separate tokens) with "?".
+func withoutControlCharacters(raw string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return '?'
+		}
+		return r
+	}, raw)
 }
 
 // describesContent tells whether a status code belongs to a repository whose content
