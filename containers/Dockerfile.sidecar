@@ -39,7 +39,7 @@ FROM debian:13-slim AS pgbackrestinstaller
 RUN apt-get update && \
     apt-get install -y postgresql-common && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
-    apt-get install -y pgbackrest tini
+    apt-get install -y pgbackrest=2.60.1-1.pgdg13+1 tini
 
 # Joint process
 # Now we put everything that was build from the origin into our
