@@ -13,8 +13,6 @@ permissions:
   packages: write
 
 env:
-  PLUGIN_IMAGE: ghcr.io/${{ github.repository_owner }}/cnpg-plugin-pgbackrest
-  SIDECAR_IMAGE: ghcr.io/${{ github.repository_owner }}/cnpg-plugin-pgbackrest-sidecar
   KUSTOMIZE_VERSION: v5.8.3
 
 jobs:
@@ -23,6 +21,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # Image names are lower case, the owner of the repository need not be.
+      - name: Image names
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "PLUGIN_IMAGE=ghcr.io/${owner}/cnpg-plugin-pgbackrest" >> "$GITHUB_ENV"
+          echo "SIDECAR_IMAGE=ghcr.io/${owner}/cnpg-plugin-pgbackrest-sidecar" >> "$GITHUB_ENV"
 
       - name: Image tag
         id: tag
