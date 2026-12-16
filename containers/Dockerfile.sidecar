@@ -35,11 +35,16 @@ COPY ../internal/ internal/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/manager/main.go
 
+# The PGDG repository keeps only the latest few versions of a package, its archive all of them.
+# The second source keeps the pinned version installable after newer pgBackRest releases.
 FROM debian:13-slim AS pgbackrestinstaller
 RUN apt-get update && \
     apt-get install -y postgresql-common && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
-    apt-get install -y pgbackrest tini
+    sed 's#//apt\.#//apt-archive.#; s#-pgdg$#-pgdg-archive#' /etc/apt/sources.list.d/pgdg.sources \
+      > /etc/apt/sources.list.d/pgdg-archive.sources && \
+    apt-get update && \
+    apt-get install -y pgbackrest=2.60.1-1.pgdg13+1 tini
 
 # Joint process
 # Now we put everything that was build from the origin into our
