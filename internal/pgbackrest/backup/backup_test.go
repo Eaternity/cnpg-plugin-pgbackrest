@@ -60,6 +60,18 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 				))
 	})
 
+	It("should apply the compression without a data block", func(ctx SpecContext) {
+		pluginConfig.Compression = "zst"
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
+		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestBackupOptions(ctx, backupName, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(strings.Join(options, " ")).
+			To(ContainSubstring(" --compress-type zst "))
+	})
+
 	It("should include options from the backup configuration", func(ctx SpecContext) {
 		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName, Parameters: map[string]string{"type": "full"}}
 		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
