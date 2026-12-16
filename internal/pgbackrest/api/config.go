@@ -259,6 +259,47 @@ type DataBackupConfiguration struct {
 	// behavior during execution.
 	// +optional
 	AdditionalCommandArgs []string `json:"additionalCommandArgs,omitempty"`
+
+	// ArchiveCheck makes the plugin wait, after "pgbackrest backup" returned,
+	// until every WAL segment between the start and the stop of the backup is
+	// in the repository that received the backup, and fail the backup
+	// otherwise. pgBackRest's own --archive-check cannot be used, because it
+	// requires archive_command to contain "pgbackrest". Defaults to true.
+	//
+	// With the check enabled, old backups are expired only after it passed
+	// ("pgbackrest backup" runs with --no-expire-auto, "pgbackrest expire"
+	// follows), so a backup that fails it never removes an older one. The
+	// failed backup itself stays in the pgBackRest repository: a restore that
+	// names no backup can still choose it.
+	//
+	// The check assumes WAL segments of 16 MiB. A cluster with another
+	// walSegmentSize must set this to false, or good backups fail.
+	// +optional
+	ArchiveCheck *bool `json:"archiveCheck,omitempty"`
+
+	// ArchiveCheckTimeoutSeconds is how long the archive check waits for the
+	// WAL segments of the backup to appear in the repository. Defaults to 600.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	ArchiveCheckTimeoutSeconds *int32 `json:"archiveCheckTimeoutSeconds,omitempty"`
+}
+
+// IsArchiveCheckEnabled tells whether the plugin must verify that the WAL
+// needed by a backup has been archived. A nil configuration means enabled.
+func (cfg *DataBackupConfiguration) IsArchiveCheckEnabled() bool {
+	if cfg == nil || cfg.ArchiveCheck == nil {
+		return true
+	}
+	return *cfg.ArchiveCheck
+}
+
+// GetArchiveCheckTimeoutSeconds returns the archive check timeout, 600 seconds
+// by default.
+func (cfg *DataBackupConfiguration) GetArchiveCheckTimeoutSeconds() int32 {
+	if cfg == nil || cfg.ArchiveCheckTimeoutSeconds == nil {
+		return 600
+	}
+	return *cfg.ArchiveCheckTimeoutSeconds
 }
 
 // LogConfiguration controls pgBackRest stderr logging verbosity.

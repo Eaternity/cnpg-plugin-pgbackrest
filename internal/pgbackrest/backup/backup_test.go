@@ -56,7 +56,7 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 		Expect(strings.Join(options, " ")).
 			To(
 				Equal(
-					fmt.Sprintf("backup --annotation %s=%s --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path %s --pg1-user postgres --pg1-socket-path /controller/run/ --log-level-stderr warn --log-level-console off --stanza %s --lock-path /controller/tmp/pgbackrest --no-archive-check", pgbackrestCatalog.BackupNameAnnotation, backupName, pgDataDir, stanza),
+					fmt.Sprintf("backup --annotation %s=%s --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path %s --pg1-user postgres --pg1-socket-path /controller/run/ --log-level-stderr warn --log-level-console off --stanza %s --lock-path /controller/tmp/pgbackrest --no-archive-check --no-expire-auto", pgbackrestCatalog.BackupNameAnnotation, backupName, pgDataDir, stanza),
 				))
 	})
 
@@ -70,6 +70,37 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
 			To(ContainSubstring(" --compress-type zst "))
+	})
+
+	It("should leave expiring to pgbackrest backup without the archive check", func(ctx SpecContext) {
+		disabled := false
+		pluginConfig.Data = &pgbackrestApi.DataBackupConfiguration{ArchiveCheck: &disabled}
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
+		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestBackupOptions(ctx, backupName, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(options).To(ContainElement("--no-archive-check"))
+		Expect(options).ToNot(ContainElement("--no-expire-auto"))
+	})
+
+	It("should expire with the retention of the repositories", func(ctx SpecContext) {
+		pluginConfig.Repositories[0].Retention = &pgbackrestApi.PgbackrestRetention{
+			Full:     2,
+			FullType: "count",
+		}
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
+		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestExpireOptions(ctx, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(strings.Join(options, " ")).To(Equal(
+			fmt.Sprintf("expire --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / "+
+				"--repo1-retention-full-type count --repo1-retention-full 2 "+
+				"--log-level-stderr warn --log-level-console off --stanza %s --lock-path /controller/tmp/pgbackrest",
+				stanza)))
 	})
 
 	It("should include options from the backup configuration", func(ctx SpecContext) {

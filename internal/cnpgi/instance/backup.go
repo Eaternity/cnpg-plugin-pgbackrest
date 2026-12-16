@@ -34,6 +34,7 @@ import (
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/operator/config"
 	pgbackrestBackup "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/backup"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/catalog"
+	pgbackrestCommand "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/command"
 	pgbackrestCredentials "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/credentials"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/utils"
 )
@@ -145,6 +146,36 @@ func (b BackupServiceImplementation) Backup(
 	if err != nil {
 		contextLogger.Error(err, "while getting executed backup info")
 		return nil, err
+	}
+	if len(executedBackupInfo.Backups) == 0 {
+		err = fmt.Errorf("pgbackrest info returned no backup for %s", backupName)
+		contextLogger.Error(err, "while getting executed backup info")
+		return nil, err
+	}
+
+	if archive.Spec.Configuration.Data.IsArchiveCheckEnabled() {
+		timeout := time.Duration(archive.Spec.Configuration.Data.GetArchiveCheckTimeoutSeconds()) * time.Second
+		if err = pgbackrestCommand.WaitForBackupWAL(
+			ctx,
+			&archive.Spec.Configuration,
+			configuration.Stanza,
+			env,
+			executedBackupInfo,
+			&executedBackupInfo.Backups[0],
+			timeout,
+			5*time.Second,
+		); err != nil {
+			contextLogger.Error(err, "WAL needed by the backup is not archived")
+			return nil, err
+		}
+
+		// The backup ran with --no-expire-auto, so that a backup failing the check above
+		// removes no older one. Now that it is known to be restorable, expire as
+		// "pgbackrest backup" would have done.
+		if err = backupCmd.Expire(ctx, configuration.Stanza, env); err != nil {
+			contextLogger.Error(err, "while expiring old backups")
+			return nil, err
+		}
 	}
 
 	contextLogger.Info("Backup completed", "backup", executedBackupInfo.Backups[0].ID)
