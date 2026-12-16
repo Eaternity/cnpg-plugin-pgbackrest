@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cloudnative-pg/machinery/pkg/types"
@@ -41,7 +42,13 @@ func NewCatalogFromPgbackrestInfo(rawJSON string) (*Catalog, error) {
 	var result []Catalog
 	err := json.Unmarshal([]byte(rawJSON), &result)
 	if err != nil {
-		return nil, err
+		// pgBackRest copies file content into status messages unescaped: a repository read
+		// with the wrong cipher key reports the garbage of its info file. Raw control
+		// characters are invalid JSON, so replace them and try once more, keeping the
+		// message that names the actual problem.
+		if retryErr := json.Unmarshal([]byte(withoutControlCharacters(rawJSON)), &result); retryErr != nil {
+			return nil, err
+		}
 	}
 	if len(result) != 1 {
 		return nil, fmt.Errorf("expected one catalog, got %d", len(result))
@@ -351,6 +358,12 @@ const (
 	// status. With one repository holding backups and another still empty this is the
 	// expected answer, so it says nothing about any repository having failed.
 	StanzaStatusCodeMixed = 4
+	// StanzaStatusCodeDatabaseMismatch means every repository could be read, but they do not
+	// hold the same database (system identifier or PostgreSQL version).
+	StanzaStatusCodeDatabaseMismatch = 5
+	// StanzaStatusCodeOther is what a repository reports that could not be read (wrong
+	// cipher key, no access), and a stanza of which no repository could be read.
+	StanzaStatusCodeOther = 99
 )
 
 // PgbackrestStanzaStatus is the "status" object that "pgbackrest info" reports for a
@@ -397,6 +410,48 @@ func (catalog *Catalog) DescribesRepositories(repositories int) bool {
 	}
 
 	return true
+}
+
+// RepositoryError describes the first repository, or failing that the stanza, whose content
+// pgBackRest could not read (e.g. wrong cipher key, no access), or returns nil. A stanza or
+// repository that is merely empty or not created yet is no error here.
+func (catalog *Catalog) RepositoryError() error {
+	for _, repo := range catalog.Repos {
+		if !readable(repo.Status.Code) {
+			return fmt.Errorf("pgbackrest cannot read repository %d of stanza %s (status %d): %s",
+				repo.Key, catalog.Stanza, repo.Status.Code, repo.Status.Message)
+		}
+	}
+	// "Mixed" and "database mismatch" compare the repositories with each other: pgBackRest
+	// reports them for repositories it has read, which the loop above has already checked.
+	if catalog.Status.Code != StanzaStatusCodeMixed &&
+		catalog.Status.Code != StanzaStatusCodeDatabaseMismatch &&
+		!readable(catalog.Status.Code) {
+		return fmt.Errorf("pgbackrest cannot read stanza %s (status %d): %s",
+			catalog.Stanza, catalog.Status.Code, catalog.Status.Message)
+	}
+	return nil
+}
+
+// Unreadable reports whether pgBackRest could read none of the repositories of the stanza.
+// With several repositories of which one can still be read, the stanza reports "mixed".
+func (catalog *Catalog) Unreadable() bool {
+	return catalog.Status.Code == StanzaStatusCodeOther
+}
+
+func readable(statusCode int) bool {
+	return describesContent(statusCode) || statusCode == StanzaStatusCodeMissing
+}
+
+// withoutControlCharacters replaces the control characters JSON does not allow raw (all
+// below 0x20 except tab, newline and carriage return, which may separate tokens) with "?".
+func withoutControlCharacters(raw string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return '?'
+		}
+		return r
+	}, raw)
 }
 
 // describesContent tells whether a status code belongs to a repository whose content
