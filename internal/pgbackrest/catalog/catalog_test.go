@@ -277,6 +277,33 @@ var _ = Describe("pgbackrest info parsing", func() {
 		}
 	})
 
+	DescribeTable("names a repository that could not be read, and only that",
+		func(stanzaCode int, repoCodes []int, expected string) {
+			c := &Catalog{Stanza: "eos-pg", Status: PgbackrestStanzaStatus{Code: stanzaCode}}
+			for idx, code := range repoCodes {
+				c.Repos = append(c.Repos, PgbackrestRepo{Key: idx + 1, Status: PgbackrestStanzaStatus{Code: code}})
+			}
+			if expected == "" {
+				Expect(c.RepositoryError()).ToNot(HaveOccurred())
+				return
+			}
+			Expect(c.RepositoryError()).To(MatchError(ContainSubstring(expected)))
+		},
+		Entry("one of two repositories unreadable",
+			StanzaStatusCodeMixed, []int{0, 99}, "repository 2 of stanza eos-pg (status 99)"),
+		Entry("an empty repository alongside a used one", StanzaStatusCodeMixed, []int{0, 2}, ""),
+		Entry("a database mismatch across readable repositories",
+			StanzaStatusCodeDatabaseMismatch, []int{0, 0}, ""),
+		Entry("no repository reported and the stanza unreadable",
+			StanzaStatusCodeOther, []int{}, "stanza eos-pg (status 99)"),
+	)
+
+	It("calls a stanza unreadable only when no repository could be read", func() {
+		Expect((&Catalog{Status: PgbackrestStanzaStatus{Code: StanzaStatusCodeOther}}).Unreadable()).To(BeTrue())
+		Expect((&Catalog{Status: PgbackrestStanzaStatus{Code: StanzaStatusCodeMixed}}).Unreadable()).To(BeFalse())
+		Expect((&Catalog{Status: PgbackrestStanzaStatus{Code: StanzaStatusCodeMissing}}).Unreadable()).To(BeFalse())
+	})
+
 	It("still rejects output that is not JSON at all", func() {
 		_, err := NewCatalogFromPgbackrestInfo("ERROR: [037]: something else")
 		Expect(err).To(HaveOccurred())

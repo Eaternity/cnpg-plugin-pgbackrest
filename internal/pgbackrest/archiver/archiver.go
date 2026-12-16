@@ -138,7 +138,8 @@ var ErrStanzaMissing = errors.New("pgbackrest stanza has not been created")
 // CheckWalArchiveDestination checks that the destination archive is reachable and its
 // stanza exists. It runs "pgbackrest info" (which, unlike stanza-create, does not take
 // the stanza lock) and returns ErrStanzaMissing when the repository is reachable but
-// the stanza has not been created yet.
+// the stanza has not been created yet. When pgBackRest can read none of the repositories
+// (wrong cipher key, no access), it returns what pgBackRest reports about the first one.
 func (archiver *WALArchiver) CheckWalArchiveDestination(
 	ctx context.Context,
 	configuration *pgbackrestApi.PgbackrestConfiguration,
@@ -151,6 +152,11 @@ func (archiver *WALArchiver) CheckWalArchiveDestination(
 	}
 	if destinationCatalog.StanzaMissing() {
 		return ErrStanzaMissing
+	}
+	// archive-push needs one repository it can write to, so a stanza with one readable and
+	// one unreadable repository ("mixed") passes; with none readable it cannot succeed.
+	if destinationCatalog.Unreadable() {
+		return destinationCatalog.RepositoryError()
 	}
 	return nil
 }

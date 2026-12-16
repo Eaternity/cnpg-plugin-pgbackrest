@@ -358,6 +358,12 @@ const (
 	// status. With one repository holding backups and another still empty this is the
 	// expected answer, so it says nothing about any repository having failed.
 	StanzaStatusCodeMixed = 4
+	// StanzaStatusCodeDatabaseMismatch means every repository could be read, but they do not
+	// hold the same database (system identifier or PostgreSQL version).
+	StanzaStatusCodeDatabaseMismatch = 5
+	// StanzaStatusCodeOther is what a repository reports that could not be read (wrong
+	// cipher key, no access), and a stanza of which no repository could be read.
+	StanzaStatusCodeOther = 99
 )
 
 // PgbackrestStanzaStatus is the "status" object that "pgbackrest info" reports for a
@@ -416,11 +422,21 @@ func (catalog *Catalog) RepositoryError() error {
 				repo.Key, catalog.Stanza, repo.Status.Code, repo.Status.Message)
 		}
 	}
-	if catalog.Status.Code != StanzaStatusCodeMixed && !readable(catalog.Status.Code) {
+	// "Mixed" and "database mismatch" compare the repositories with each other: pgBackRest
+	// reports them for repositories it has read, which the loop above has already checked.
+	if catalog.Status.Code != StanzaStatusCodeMixed &&
+		catalog.Status.Code != StanzaStatusCodeDatabaseMismatch &&
+		!readable(catalog.Status.Code) {
 		return fmt.Errorf("pgbackrest cannot read stanza %s (status %d): %s",
 			catalog.Stanza, catalog.Status.Code, catalog.Status.Message)
 	}
 	return nil
+}
+
+// Unreadable reports whether pgBackRest could read none of the repositories of the stanza.
+// With several repositories of which one can still be read, the stanza reports "mixed".
+func (catalog *Catalog) Unreadable() bool {
+	return catalog.Status.Code == StanzaStatusCodeOther
 }
 
 func readable(statusCode int) bool {
