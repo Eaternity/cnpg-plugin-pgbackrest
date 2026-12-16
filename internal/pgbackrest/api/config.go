@@ -265,6 +265,15 @@ type DataBackupConfiguration struct {
 	// in the repository that received the backup, and fail the backup
 	// otherwise. pgBackRest's own --archive-check cannot be used, because it
 	// requires archive_command to contain "pgbackrest". Defaults to true.
+	//
+	// With the check enabled, old backups are expired only after it passed
+	// ("pgbackrest backup" runs with --no-expire-auto, "pgbackrest expire"
+	// follows), so a backup that fails it never removes an older one. The
+	// failed backup itself stays in the pgBackRest repository: a restore that
+	// names no backup can still choose it.
+	//
+	// The check assumes WAL segments of 16 MiB. A cluster with another
+	// walSegmentSize must set this to false, or good backups fail.
 	// +optional
 	ArchiveCheck *bool `json:"archiveCheck,omitempty"`
 

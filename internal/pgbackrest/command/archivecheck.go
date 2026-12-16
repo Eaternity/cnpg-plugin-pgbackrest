@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cloudnative-pg/machinery/pkg/log"
@@ -91,10 +92,12 @@ func parseWALSegmentName(name string) (tli, logID, seg uint64, err error) {
 	return tli, logID, seg, nil
 }
 
-// ArchivedSegmentsFromListing returns the WAL segment names found in the JSON
-// output of "pgbackrest repo-ls --output=json" of an archive directory. The
-// files there are named <segment>-<sha1>[.<compression extension>].
-func ArchivedSegmentsFromListing(rawJSON string) (map[string]bool, error) {
+// ArchivedSegmentsFromListing returns the WAL segments found in the JSON
+// output of "pgbackrest repo-ls --output=json" of an archive directory, each
+// with the number of its files. The files there are named
+// <segment>-<sha1>[.<compression extension>], so a segment that was archived
+// twice with different content has two.
+func ArchivedSegmentsFromListing(rawJSON string) (map[string]int, error) {
 	var listing map[string]struct {
 		Type string `json:"type"`
 	}
@@ -102,26 +105,39 @@ func ArchivedSegmentsFromListing(rawJSON string) (map[string]bool, error) {
 		return nil, fmt.Errorf("cannot parse repo-ls output: %w", err)
 	}
 
-	segments := make(map[string]bool, len(listing))
+	segments := make(map[string]int, len(listing))
 	for name, entry := range listing {
 		if entry.Type != "file" || len(name) < 25 || name[24] != '-' {
 			continue
 		}
-		segments[name[:24]] = true
+		segments[name[:24]]++
 	}
 	return segments, nil
 }
 
 // MissingSegments returns the segments of wanted that are not in archived,
 // in order.
-func MissingSegments(wanted []string, archived map[string]bool) []string {
+func MissingSegments(wanted []string, archived map[string]int) []string {
 	var missing []string
 	for _, segment := range wanted {
-		if !archived[segment] {
+		if archived[segment] == 0 {
 			missing = append(missing, segment)
 		}
 	}
 	return missing
+}
+
+// DuplicateSegments returns the segments of wanted that have more than one
+// file in archived, in order. "pgbackrest archive-get" refuses such a segment,
+// so a backup that needs it cannot be restored.
+func DuplicateSegments(wanted []string, archived map[string]int) []string {
+	var duplicates []string
+	for _, segment := range wanted {
+		if archived[segment] > 1 {
+			duplicates = append(duplicates, segment)
+		}
+	}
+	return duplicates
 }
 
 // ArchiveIDForBackup finds the archive ID (e.g. "18-1") that holds the WAL of
@@ -170,14 +186,22 @@ func listArchiveDirectory(
 			"Can't list WAL archive directory",
 			"options", options,
 			"stderr", stderrBuffer.String())
-		return "", err
+		// The caller reports this in the status of the Backup: say what pgBackRest said.
+		if ctx.Err() != nil {
+			err = fmt.Errorf("stopped before it finished: %w", ctx.Err())
+		}
+		if stderr := strings.TrimSpace(stderrBuffer.String()); stderr != "" {
+			return "", fmt.Errorf("pgbackrest repo-ls %s: %w: %s", path, err, stderr)
+		}
+		return "", fmt.Errorf("pgbackrest repo-ls %s: %w", path, err)
 	}
 	return stdoutBuffer.String(), nil
 }
 
 // WaitForBackupWAL waits until every WAL segment from the start to the stop of
 // the backup is in the WAL archive of the repository that received the backup.
-// It returns an error if that does not happen within timeout.
+// It returns an error if that does not happen within timeout, if the archive
+// cannot be listed until then, or if a segment is there more than once.
 func WaitForBackupWAL(
 	ctx context.Context,
 	configuration *pgbackrestApi.PgbackrestConfiguration,
@@ -199,9 +223,37 @@ func WaitForBackupWAL(
 		return err
 	}
 
+	// The deadline also ends a listing that is still running: pgBackRest retries an
+	// unreachable repository for longer than a short timeout allows.
 	deadline := time.Now().Add(timeout)
-	archived := make(map[string]bool, len(wanted))
+	listCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	archived := make(map[string]int, len(wanted))
+	// Why the archive could not be listed in the last round, if so. A round that the
+	// deadline cut short says nothing new about the repository, unless it is the only one.
+	var listingErr error
+	roundCompleted := false
 	for {
+		completed, roundErr := listMissingSegments(
+			listCtx, configuration, env, backup.Database.RepoKey,
+			fmt.Sprintf("archive/%s/%s", stanza, archiveID), wanted, archived)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if completed || !roundCompleted {
+			listingErr = roundErr
+		}
+		roundCompleted = roundCompleted || completed
+
+		if duplicates := DuplicateSegments(wanted, archived); len(duplicates) > 0 {
+			return fmt.Errorf(
+				"backup %s: %d of %d WAL segments between %s and %s are in repository %d more than once, "+
+					"first duplicate %s: archive-get refuses them, so the backup cannot be restored",
+				backup.ID, len(duplicates), len(wanted), backup.WAL.Start, backup.WAL.Stop,
+				backup.Database.RepoKey, duplicates[0])
+		}
+
 		missing := MissingSegments(wanted, archived)
 		if len(missing) == 0 {
 			contextLogger.Info("All WAL segments of the backup are archived",
@@ -210,49 +262,71 @@ func WaitForBackupWAL(
 			return nil
 		}
 
-		// List each archive directory (one per log ID) that still has missing segments.
-		directories := map[string]bool{}
-		for _, segment := range missing {
-			directories[segment[:16]] = true
+		if listCtx.Err() == nil {
+			contextLogger.Info("Waiting for the WAL of the backup to be archived",
+				"backup", backup.ID, "missing", len(missing), "firstMissing", missing[0])
+			select {
+			case <-time.After(interval):
+				continue
+			case <-listCtx.Done():
+			}
 		}
-		names := make([]string, 0, len(directories))
-		for directory := range directories {
-			names = append(names, directory)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		sort.Strings(names)
-		for _, directory := range names {
-			rawJSON, err := listArchiveDirectory(ctx, configuration, env, backup.Database.RepoKey,
-				fmt.Sprintf("archive/%s/%s/%s", stanza, archiveID, directory))
-			if err != nil {
-				// A failed listing is retried until the deadline, like a missing segment.
+
+		if listingErr != nil {
+			return fmt.Errorf(
+				"backup %s: %d of %d WAL segments between %s and %s could not be found in repository %d "+
+					"within %s, first missing %s: the WAL archive could not be listed: %w",
+				backup.ID, len(missing), len(wanted), backup.WAL.Start, backup.WAL.Stop,
+				backup.Database.RepoKey, timeout, missing[0], listingErr)
+		}
+		return fmt.Errorf(
+			"backup %s: %d of %d WAL segments between %s and %s are not in repository %d after %s, first missing %s",
+			backup.ID, len(missing), len(wanted), backup.WAL.Start, backup.WAL.Stop,
+			backup.Database.RepoKey, timeout, missing[0])
+	}
+}
+
+// listMissingSegments lists each directory of the WAL archive (one per log ID)
+// that still has a missing segment of wanted, and records in archived what it
+// finds. A failed listing is retried by the caller like a missing segment: the
+// last such error is returned. completed is false when ctx ended the round.
+func listMissingSegments(
+	ctx context.Context,
+	configuration *pgbackrestApi.PgbackrestConfiguration,
+	env []string,
+	repoKey int,
+	archivePath string,
+	wanted []string,
+	archived map[string]int,
+) (completed bool, listingErr error) {
+	directories := map[string]bool{}
+	for _, segment := range MissingSegments(wanted, archived) {
+		directories[segment[:16]] = true
+	}
+	names := make([]string, 0, len(directories))
+	for directory := range directories {
+		names = append(names, directory)
+	}
+	sort.Strings(names)
+
+	for _, directory := range names {
+		rawJSON, err := listArchiveDirectory(ctx, configuration, env, repoKey, archivePath+"/"+directory)
+		if err == nil {
+			var found map[string]int
+			if found, err = ArchivedSegmentsFromListing(rawJSON); err == nil {
+				for segment, files := range found {
+					archived[segment] = files
+				}
 				continue
 			}
-			found, err := ArchivedSegmentsFromListing(rawJSON)
-			if err != nil {
-				return err
-			}
-			for segment := range found {
-				archived[segment] = true
-			}
 		}
-
-		missing = MissingSegments(wanted, archived)
-		if len(missing) == 0 {
-			continue
+		if ctx.Err() != nil {
+			return false, err
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf(
-				"backup %s: %d of %d WAL segments between %s and %s are not in repository %d after %s, first missing %s",
-				backup.ID, len(missing), len(wanted), backup.WAL.Start, backup.WAL.Stop,
-				backup.Database.RepoKey, timeout, missing[0])
-		}
-		contextLogger.Info("Waiting for the WAL of the backup to be archived",
-			"backup", backup.ID, "missing", len(missing), "firstMissing", missing[0])
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
-		}
+		listingErr = err
 	}
+	return true, listingErr
 }

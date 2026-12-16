@@ -168,6 +168,14 @@ func (b BackupServiceImplementation) Backup(
 			contextLogger.Error(err, "WAL needed by the backup is not archived")
 			return nil, err
 		}
+
+		// The backup ran with --no-expire-auto, so that a backup failing the check above
+		// removes no older one. Now that it is known to be restorable, expire as
+		// "pgbackrest backup" would have done.
+		if err = backupCmd.Expire(ctx, configuration.Stanza, env); err != nil {
+			contextLogger.Error(err, "while expiring old backups")
+			return nil, err
+		}
 	}
 
 	contextLogger.Info("Backup completed", "backup", executedBackupInfo.Backups[0].ID)

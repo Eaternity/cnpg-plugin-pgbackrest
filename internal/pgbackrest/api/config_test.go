@@ -176,3 +176,22 @@ var _ = Describe("Pgbackrest retention", func() {
 		Expect(*policy2.History).To(Equal(history))
 	})
 })
+
+var _ = Describe("DataBackupConfiguration archive check", func() {
+	It("is enabled with a timeout of 600 seconds when nothing is configured", func() {
+		var missing *DataBackupConfiguration
+		Expect(missing.IsArchiveCheckEnabled()).To(BeTrue())
+		Expect(missing.GetArchiveCheckTimeoutSeconds()).To(Equal(int32(600)))
+
+		Expect((&DataBackupConfiguration{}).IsArchiveCheckEnabled()).To(BeTrue())
+		Expect((&DataBackupConfiguration{}).GetArchiveCheckTimeoutSeconds()).To(Equal(int32(600)))
+	})
+
+	It("follows the configuration", func() {
+		disabled := false
+		timeout := int32(30)
+		config := &DataBackupConfiguration{ArchiveCheck: &disabled, ArchiveCheckTimeoutSeconds: &timeout}
+		Expect(config.IsArchiveCheckEnabled()).To(BeFalse())
+		Expect(config.GetArchiveCheckTimeoutSeconds()).To(Equal(int32(30)))
+	})
+})

@@ -169,7 +169,70 @@ func (b *Command) GetPgbackrestBackupOptions(
 		"--no-archive-check",
 	)
 
+	// "pgbackrest backup" expires old backups itself once it succeeded. With the archive
+	// check of the plugin that would be too early: a backup whose WAL never arrives would
+	// already have removed the last good one. Expire is run after the check instead.
+	if b.configuration.Data.IsArchiveCheckEnabled() {
+		options = append(options, "--no-expire-auto")
+	}
+
 	return options, nil
+}
+
+// GetPgbackrestExpireOptions returns the options of "pgbackrest expire": the repositories
+// with the same retention as the backup.
+func (b *Command) GetPgbackrestExpireOptions(
+	ctx context.Context,
+	stanza string,
+) ([]string, error) {
+	//nolint:prealloc
+	options := []string{"expire"}
+
+	options, err := pgbackrestCommand.AppendCloudProviderOptionsFromConfiguration(ctx, options, b.configuration)
+	if err != nil {
+		return nil, err
+	}
+
+	options, err = pgbackrestCommand.AppendRetentionOptionsFromConfiguration(ctx, options, b.configuration)
+	if err != nil {
+		return nil, err
+	}
+
+	options, err = pgbackrestCommand.AppendLogOptionsFromConfiguration(ctx, options, b.configuration)
+	if err != nil {
+		return nil, err
+	}
+
+	options = append(
+		options,
+		"--stanza",
+		stanza,
+		"--lock-path",
+		"/controller/tmp/pgbackrest",
+	)
+
+	return options, nil
+}
+
+// Expire removes the backups and the WAL that the retention of the repositories no longer
+// keeps, as "pgbackrest backup" does on its own unless it runs with --no-expire-auto.
+func (b *Command) Expire(ctx context.Context, stanza string, env []string) error {
+	contextLogger := log.FromContext(ctx)
+
+	options, err := b.GetPgbackrestExpireOptions(ctx, stanza)
+	if err != nil {
+		return err
+	}
+
+	contextLogger.Info("Executing pgbackrest expire command", "options", options)
+
+	expireCmd := exec.Command("pgbackrest", options...) // #nosec G204
+	expireCmd.Env = env
+	if err := execlog.RunStreaming(expireCmd, "pgbackrest expire"); err != nil {
+		return fmt.Errorf("unexpected failure invoking pgbackrest expire: %w", err)
+	}
+
+	return nil
 }
 
 // GetStanzaCreateOptions extract the list of command line options to be used with
