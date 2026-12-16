@@ -405,15 +405,15 @@ type PgbackrestConfiguration struct {
 	Repositories []PgbackrestRepository `json:"repositories"`
 
 	// The configuration for the backup of the WAL stream.
-	// When not defined, WAL files will be stored uncompressed and may be
-	// unencrypted in the object store, according to the bucket default policy.
+	// Compression and encryption do not depend on it: WAL files are compressed
+	// as set in `compression` and encrypted as set in the repository.
 	// +optional
 	Wal *WalBackupConfiguration `json:"wal,omitempty"`
 
-	// The configuration to be used to backup the data files
-	// When not defined, base backups files will be stored uncompressed and may
-	// be unencrypted in the object store, according to the bucket default
-	// policy.
+	// The configuration to be used to backup the data files.
+	// Compression and encryption do not depend on it: base backups are
+	// compressed as set in `compression` and encrypted as set in the
+	// repository.
 	// +optional
 	Data *DataBackupConfiguration `json:"data,omitempty"`
 
@@ -421,8 +421,9 @@ type PgbackrestConfiguration struct {
 	// +optional
 	Restore *DataRestoreConfiguration `json:"restore,omitempty"`
 
-	// Compress a WAL file before sending it to the object store. Available
-	// options are empty string (no compression, default), `gz`, `bz2`, `lz4` or 'zst'.
+	// Compression of the WAL files and of the base backups in the repository:
+	// `gz`, `bz2`, `lz4` or `zst`. When not defined, pgBackRest uses its
+	// default, `gz`.
 	// +kubebuilder:validation:Enum=gz;bz2;lz4;zst
 	// +optional
 	Compression CompressionType `json:"compression,omitempty"`

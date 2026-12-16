@@ -310,6 +310,43 @@ func getRestoreWalConfig() string {
 	return recoveryFileContents
 }
 
+// findTargetBackup chooses the backup to restore: the one the recovery target asks for, or
+// the latest one. When there is none, the error names what pgBackRest reports about the
+// source, as that is usually the cause.
+func findTargetBackup(
+	cluster *cnpgv1.Cluster,
+	backupCatalog *pgbackrestCatalog.Catalog,
+	stanza string,
+) (*pgbackrestCatalog.PgbackrestBackup, error) {
+	// A repository pgBackRest cannot read (wrong cipher key, no access) lists no backups.
+	repositoryErr := backupCatalog.RepositoryError()
+	// Neither does a stanza that is not there (wrong repository path, mistyped stanza).
+	stanzaStatus := fmt.Sprintf("stanza %s (status %d: %s)",
+		stanza, backupCatalog.Status.Code, backupCatalog.Status.Message)
+
+	var targetBackup *pgbackrestCatalog.PgbackrestBackup
+	var err error
+	if recovery := cluster.Spec.Bootstrap.Recovery; recovery != nil && recovery.RecoveryTarget != nil {
+		targetBackup, err = backupCatalog.FindBackupInfo(recovery.RecoveryTarget)
+	} else {
+		targetBackup = backupCatalog.LatestBackupInfo()
+	}
+
+	switch {
+	case err != nil && repositoryErr != nil:
+		return nil, fmt.Errorf("%w (%w)", repositoryErr, err)
+	case err != nil && backupCatalog.Status.Code != pgbackrestCatalog.StanzaStatusCodeOk:
+		return nil, fmt.Errorf("%w in %s", err, stanzaStatus)
+	case err != nil:
+		return nil, err
+	case targetBackup == nil && repositoryErr != nil:
+		return nil, fmt.Errorf("no target backup found: %w", repositoryErr)
+	case targetBackup == nil:
+		return nil, fmt.Errorf("no target backup found in %s", stanzaStatus)
+	}
+	return targetBackup, nil
+}
+
 // loadBackupObjectFromExternalCluster generates an in-memory Backup structure given a reference to
 // an external cluster, loading the required information from the object store
 func loadBackupObjectFromExternalCluster(
@@ -339,22 +376,9 @@ func loadBackupObjectFromExternalCluster(
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// We are now choosing the right backup to restore
-	var targetBackup *pgbackrestCatalog.PgbackrestBackup
-	if cluster.Spec.Bootstrap.Recovery != nil &&
-		cluster.Spec.Bootstrap.Recovery.RecoveryTarget != nil {
-		targetBackup, err = backupCatalog.FindBackupInfo(
-			cluster.Spec.Bootstrap.Recovery.RecoveryTarget,
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-	} else {
-		targetBackup = backupCatalog.LatestBackupInfo()
-	}
-	if targetBackup == nil {
-		return nil, nil, fmt.Errorf("no target backup found")
+	targetBackup, err := findTargetBackup(cluster, backupCatalog, stanza)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	contextLogger.Info("Target backup found", "backup", targetBackup)

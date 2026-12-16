@@ -59,15 +59,16 @@ func NewBackupCommand(
 func (b *Command) GetDataConfiguration(
 	options []string,
 ) ([]string, error) {
-	if b.configuration.Data == nil {
-		return options, nil
-	}
-
+	// The compression applies with or without a `data` block (upstream #149).
 	if len(b.configuration.Compression) != 0 {
 		options = append(
 			options,
 			"--compress-type",
 			string(b.configuration.Compression))
+	}
+
+	if b.configuration.Data == nil {
+		return options, nil
 	}
 
 	// TODO: Add per-repo options
