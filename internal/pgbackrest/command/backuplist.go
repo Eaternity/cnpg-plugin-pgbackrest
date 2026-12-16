@@ -144,6 +144,11 @@ func GetBackupByAnnotatedName(
 	if backupID == "" {
 		err = fmt.Errorf("no backup with annotation %s=%s in stanza %s",
 			catalog.BackupNameAnnotation, backupName, stanza)
+		// A repository pgBackRest cannot read (wrong cipher key, no access) lists no
+		// backups, also not the one that was just written: name that cause.
+		if repositoryErr := fullCatalog.RepositoryError(); repositoryErr != nil {
+			err = fmt.Errorf("%w (%w)", repositoryErr, err)
+		}
 		contextLogger.Error(err, "Can't find backup with name",
 			"name", backupName)
 		return nil, err
